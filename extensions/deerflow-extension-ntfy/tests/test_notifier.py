@@ -20,9 +20,10 @@ class _Runtime:
 
 
 class _Message:
-    def __init__(self, type: str, content: str) -> None:
+    def __init__(self, type: str, content: str, tool_calls=None) -> None:
         self.type = type
         self.content = content
+        self.tool_calls = tool_calls or []
         self.id = f"{type}-{content[:8]}"
 
 
@@ -137,6 +138,39 @@ def test_delivery_failure_does_not_fail_run(monkeypatch):
     middleware = NtfyCompletionMiddleware(url="https://ntfy.example/deerflow")
 
     assert asyncio.run(middleware.aafter_agent(_state(), _Runtime({"run_id": "run-2"}))) is None
+
+
+def test_progress_ping_every_n_turns(monkeypatch):
+    calls = _patch_client(monkeypatch, lambda request: httpx.Response(200, text="ok"))
+    middleware = NtfyCompletionMiddleware(
+        url="https://ntfy.example/deerflow", progress_every_turns=5
+    )
+    runtime = _Runtime({"run_id": "run-1", "thread_id": "t-1"})
+    tool_state = {
+        "messages": [
+            _Message("human", "Research PSX decompilation"),
+            _Message("ai", "searching", [{"name": "web_search"}]),
+        ]
+    }
+    final_state = {
+        "messages": [
+            _Message("human", "Research PSX decompilation"),
+            _Message("ai", "Final report"),
+        ]
+    }
+
+    async def run():
+        for _ in range(5):
+            await middleware.aafter_model(tool_state, runtime)
+        await middleware.aafter_model(final_state, runtime)
+        await asyncio.gather(*list(middleware._tasks))
+
+    asyncio.run(run())
+
+    assert len(calls) == 1
+    assert calls[0].url.params["title"] == "DeerFlow: still running (turn 5)"
+    assert calls[0].url.params["priority"] == "2"
+    assert "Open: http://localhost:2026/workspace/t-1" in calls[0].content.decode()
 
 
 def test_install_registers_lead_only_middleware(monkeypatch):

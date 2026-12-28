@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import OrderedDict
 from collections.abc import Sequence
@@ -107,6 +108,7 @@ class NtfyCompletionMiddleware(AgentMiddleware):
         title_prefix: str = "DeerFlow",
         preview_chars: int = 400,
         timeout_seconds: float = 5.0,
+        progress_every_turns: int = 0,
     ) -> None:
         self.url = url
         self.token = token
@@ -114,22 +116,33 @@ class NtfyCompletionMiddleware(AgentMiddleware):
         self.title_prefix = title_prefix
         self.preview_chars = preview_chars
         self.timeout_seconds = timeout_seconds
+        self.progress_every_turns = progress_every_turns
         self._seen: OrderedDict[str, None] = OrderedDict()
+        self._turns: OrderedDict[str, int] = OrderedDict()
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    def _run_key(self, runtime: Any) -> str | None:
+        context = getattr(runtime, "context", None)
+        if not isinstance(context, dict):
+            return None
+        run_id = context.get("run_id")
+        if isinstance(run_id, str) and run_id:
+            return f"run:{run_id}"
+        thread_id = context.get("thread_id")
+        if isinstance(thread_id, str) and thread_id:
+            return f"thread:{thread_id}"
+        return None
 
     def _dedupe_key(self, state: dict[str, Any], runtime: Any) -> str | None:
-        context = getattr(runtime, "context", None)
-        if isinstance(context, dict):
-            run_id = context.get("run_id")
-            if isinstance(run_id, str) and run_id:
-                return f"run:{run_id}"
-            thread_id = context.get("thread_id")
-            if isinstance(thread_id, str) and thread_id:
-                messages = state.get("messages") or []
-                if messages:
-                    last_id = getattr(messages[-1], "id", None) or (
-                        messages[-1].get("id") if isinstance(messages[-1], dict) else None
-                    )
-                    return f"thread:{thread_id}:{last_id or 'final'}"
+        key = self._run_key(runtime)
+        if key is not None:
+            return key
+        messages = state.get("messages") or []
+        if messages:
+            last_id = getattr(messages[-1], "id", None) or (
+                messages[-1].get("id") if isinstance(messages[-1], dict) else None
+            )
+            return f"final:{last_id or 'unknown'}"
         return None
 
     def _build_notification(self, state: dict[str, Any], runtime: Any) -> tuple[str, str]:
@@ -153,23 +166,14 @@ class NtfyCompletionMiddleware(AgentMiddleware):
 
         return title, "\n".join(lines)
 
-    async def aafter_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
-        if not isinstance(state, dict):
-            return None
-        key = self._dedupe_key(state, runtime)
-        if key is not None:
-            if key in self._seen:
-                return None
-            self._seen[key] = None
-            while len(self._seen) > 256:
-                self._seen.popitem(last=False)
-
-        title, body = self._build_notification(state, runtime)
+    async def _post(
+        self, title: str, body: str, *, priority: int = 3, tags: str = "robot"
+    ) -> None:
         # ntfy query parameters carry metadata (title/priority/tags) with full
         # UTF-8 URL encoding, and the plain body is the message. This avoids
         # HTTP header restrictions (h11 rejects trailing whitespace; httpx
         # headers are ASCII-only) without relying on JSON-body parsing.
-        params = {"title": title[:250].strip(), "priority": 3, "tags": "robot"}
+        params = {"title": title[:250].strip(), "priority": priority, "tags": tags}
         headers = {}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
@@ -181,6 +185,54 @@ class NtfyCompletionMiddleware(AgentMiddleware):
                 response.raise_for_status()
         except Exception:
             logger.warning("ntfy notification failed (best effort)", exc_info=True)
+
+    async def aafter_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        """Send a low-priority heartbeat every N model turns so long runs are visibly alive."""
+        if not self.progress_every_turns or not isinstance(state, dict):
+            return None
+        key = self._run_key(runtime)
+        if key is None:
+            return None
+        messages = state.get("messages") or []
+        last = messages[-1] if messages else None
+        tool_calls = last.get("tool_calls") if isinstance(last, dict) else getattr(last, "tool_calls", None)
+        if not tool_calls:
+            # Final answer: the completion hook will notify.
+            return None
+        count = self._turns.get(key, 0) + 1
+        self._turns[key] = count
+        while len(self._turns) > 256:
+            self._turns.popitem(last=False)
+        if count % self.progress_every_turns != 0:
+            return None
+        question = _active_user_text(state).splitlines()[0].strip()
+        title = f"{self.title_prefix}: still running (turn {count})"
+        lines = [question[:120] or "Research in progress"]
+        context = getattr(runtime, "context", None)
+        thread_id = context.get("thread_id") if isinstance(context, dict) else None
+        if isinstance(thread_id, str) and thread_id and self.app_url:
+            lines.append(f"Open: {self.app_url}/workspace/{thread_id}")
+        task = asyncio.create_task(
+            self._post(title, "\n".join(lines), priority=2, tags="hourglass")
+        )
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return None
+
+    async def aafter_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        if not isinstance(state, dict):
+            return None
+        key = self._dedupe_key(state, runtime)
+        if key is not None:
+            if key in self._seen:
+                return None
+            self._seen[key] = None
+            self._turns.pop(key, None)
+            while len(self._seen) > 256:
+                self._seen.popitem(last=False)
+
+        title, body = self._build_notification(state, runtime)
+        await self._post(title, body)
         return None
 
 

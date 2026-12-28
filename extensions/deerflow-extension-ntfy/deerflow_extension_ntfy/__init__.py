@@ -35,6 +35,7 @@ def install(registry: ExtensionRegistry, config: Mapping[str, Any]) -> None:
         app_url=str(config.get("app_url") or os.environ.get("DEER_FLOW_APP_URL") or "http://localhost:2026"),
         title_prefix=str(config.get("title_prefix") or "DeerFlow"),
         preview_chars=int(config.get("preview_chars") or 400),
+        progress_every_turns=max(0, int(config.get("progress_every_turns") or 0)),
     )
     registry.middlewares(NtfyMiddlewareContributor(middleware))
 

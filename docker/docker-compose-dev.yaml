@@ -244,7 +244,7 @@ services:
     environment:
       - CI=true
       # Local operator extensions live in the bind-mounted checkout.
-      - PYTHONPATH=/app/project/extensions/deerflow-extension-ntfy${PYTHONPATH:+:$PYTHONPATH}
+      - PYTHONPATH=/app/project/extensions/deerflow-extension-ntfy:/app/project/extensions/deerflow-extension-research-media${PYTHONPATH:+:$PYTHONPATH}
       - DEER_FLOW_PROJECT_ROOT=/app
       - DEER_FLOW_HOME=/app/backend/.deer-flow
       - DEER_FLOW_CONFIG_PATH=/app/project/config.yaml
