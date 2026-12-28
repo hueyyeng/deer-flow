@@ -15,6 +15,10 @@ export const DEFAULT_LOCAL_SETTINGS: LocalSettings = {
   notification: {
     enabled: true,
   },
+  // Let chat runs keep executing after the browser tab closes (SDK
+  // onDisconnect: "continue"). Kept at the top level so it never enters the
+  // context object forwarded to the Gateway.
+  backgroundRuns: true,
   projectsDisplayMode: "flat",
   navLayout: createDefaultNavLayout(),
   tokenUsage: {
@@ -78,6 +82,7 @@ export interface LocalSettings {
   notification: {
     enabled: boolean;
   };
+  backgroundRuns: boolean;
   projectsDisplayMode: "flat" | "grouped";
   navLayout: NavLayout;
   tokenUsage: {
@@ -115,6 +120,8 @@ function mergeLocalSettings(settings?: Partial<LocalSettings>): LocalSettings {
       ...DEFAULT_LOCAL_SETTINGS.notification,
       ...settings?.notification,
     },
+    backgroundRuns:
+      settings?.backgroundRuns ?? DEFAULT_LOCAL_SETTINGS.backgroundRuns,
     projectsDisplayMode:
       settings?.projectsDisplayMode ??
       DEFAULT_LOCAL_SETTINGS.projectsDisplayMode,

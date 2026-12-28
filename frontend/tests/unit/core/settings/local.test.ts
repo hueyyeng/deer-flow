@@ -87,6 +87,21 @@ test("fills a missing nav layout from an older saved settings blob", () => {
   expect(settings.navLayout).toEqual(DEFAULT_NAV_LAYOUT);
 });
 
+test("defaults background runs to continue on disconnect", () => {
+  expect(DEFAULT_LOCAL_SETTINGS.backgroundRuns).toBe(true);
+  expect(getLocalSettings().backgroundRuns).toBe(true);
+});
+
+test("round-trips an explicit backgroundRuns preference", () => {
+  rs.stubGlobal("window", { localStorage: createStorage() });
+
+  saveLocalSettings({ ...DEFAULT_LOCAL_SETTINGS, backgroundRuns: false });
+  expect(getLocalSettings().backgroundRuns).toBe(false);
+
+  saveLocalSettings({ ...DEFAULT_LOCAL_SETTINGS, backgroundRuns: true });
+  expect(getLocalSettings().backgroundRuns).toBe(true);
+});
+
 test("recovers from a corrupt stored nav layout", () => {
   const storage = createStorage();
   storage.setItem(

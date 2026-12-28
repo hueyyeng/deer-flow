@@ -57,6 +57,7 @@ import type { FileInMessage } from "../messages/utils";
 import type { InputMode, ReasoningEffortValue } from "../models/reasoning";
 import { PROJECTS_QUERY_KEY } from "../projects/api";
 import type { LocalSettings } from "../settings";
+import { getLocalSettings } from "../settings/local";
 import { getThreadEffortOverride } from "../settings/store";
 import { isSidecarThread, SIDECAR_METADATA_KEY } from "../sidecar/thread";
 import { useSubtaskContext, useUpdateSubtask } from "../tasks/context";
@@ -240,6 +241,15 @@ export function deriveHitlApprovalState({
   };
 }
 
+/**
+ * Chat runs honour the local background-runs setting so they survive a closed
+ * tab. Read at submit time rather than captured in a callback so a change in
+ * another tab takes effect without remounting the stream.
+ */
+function runDisconnectMode(): "continue" | "cancel" {
+  return getLocalSettings().backgroundRuns ? "continue" : "cancel";
+}
+
 export function buildHitlApprovalSubmitOptions({
   threadId,
   settings,
@@ -258,6 +268,7 @@ export function buildHitlApprovalSubmitOptions({
     command: { resume: { responses } },
     streamMode: ["values" as const],
     streamResumable: true,
+    onDisconnect: runDisconnectMode(),
     config: { recursion_limit: THREAD_RUN_RECURSION_LIMIT },
     context: buildRunContext({
       settings,
@@ -3591,6 +3602,7 @@ export function useThreadStream({
             // custom events, while subgraph frames would leak a delegated
             // subagent's values/messages into the thread view (#4399).
             streamResumable: true,
+            onDisconnect: runDisconnectMode(),
             config: {
               recursion_limit: THREAD_RUN_RECURSION_LIMIT,
             },
@@ -3892,6 +3904,7 @@ export function useThreadStream({
           metadata: prepared.metadata,
           // No streamSubgraphs — same contract as the main submit path (#4399).
           streamResumable: true,
+          onDisconnect: runDisconnectMode(),
           config: {
             recursion_limit: THREAD_RUN_RECURSION_LIMIT,
           },
