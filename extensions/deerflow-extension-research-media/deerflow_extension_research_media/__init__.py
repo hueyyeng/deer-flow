@@ -9,6 +9,7 @@ from typing import Any
 
 from deerflow_extension_api import ExtensionInstall, ExtensionRegistry, extension
 
+from deerflow_extension_research_media.auto_present import ArtifactsAutoPresentContributor
 from deerflow_extension_research_media.tools import build_plugin
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,7 @@ def install(registry: ExtensionRegistry, config: Mapping[str, Any]) -> None:
     key = config.get("tavily_api_key") or os.environ.get("TAVILY_API_KEY") or ""
     if not registry.plugin(build_plugin(tavily_api_key=key)):
         logger.warning("research-media extension: plugin registration was rejected")
+    registry.middlewares(ArtifactsAutoPresentContributor())
 
 
 _entry_point: ExtensionInstall = install
