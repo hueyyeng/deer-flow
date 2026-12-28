@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 from deerflow_extension_api import (
+    MESSAGE_CONTENT_KIND_KEY,
     AgentBuildContext,
     AgentScope,
     ExtensionData,
@@ -46,9 +47,39 @@ def _message_role(message: Any) -> str:
     return str(getattr(message, "type", "") or "")
 
 
-def _first_user_text(state: dict[str, Any]) -> str:
-    for message in state.get("messages") or []:
-        if _message_role(message) in ("human", "user"):
+def _additional_kwargs(message: Any) -> dict[str, Any]:
+    if isinstance(message, dict):
+        kwargs = message.get("additional_kwargs")
+    else:
+        kwargs = getattr(message, "additional_kwargs", None)
+    return kwargs if isinstance(kwargs, dict) else {}
+
+
+_INJECTED_KINDS = frozenset(
+    {
+        "durable_context",
+        "middleware_injection",
+        "memory",
+        "image_payload",
+        "skill_body",
+    }
+)
+
+
+def _is_hidden_message(message: Any) -> bool:
+    """Skip framework-injected HumanMessages that carry no user prompt."""
+    kwargs = _additional_kwargs(message)
+    if kwargs.get("durable_context_data") or kwargs.get("hide_from_ui"):
+        return True
+    if kwargs.get(MESSAGE_CONTENT_KIND_KEY) in _INJECTED_KINDS:
+        return True
+    return _message_text(message).lstrip().startswith("<durable_context_data>")
+
+
+def _active_user_text(state: dict[str, Any]) -> str:
+    """Return the latest genuine user prompt, not hidden durable-context blocks."""
+    for message in reversed(state.get("messages") or []):
+        if _message_role(message) in ("human", "user") and not _is_hidden_message(message):
             text = _message_text(message).strip()
             if text:
                 return text
@@ -57,7 +88,7 @@ def _first_user_text(state: dict[str, Any]) -> str:
 
 def _last_assistant_text(state: dict[str, Any]) -> str:
     for message in reversed(state.get("messages") or []):
-        if _message_role(message) in ("ai", "assistant"):
+        if _message_role(message) in ("ai", "assistant") and not _is_hidden_message(message):
             text = _message_text(message).strip()
             if text:
                 return text
@@ -102,7 +133,7 @@ class NtfyCompletionMiddleware(AgentMiddleware):
         return None
 
     def _build_notification(self, state: dict[str, Any], runtime: Any) -> tuple[str, str]:
-        question = _first_user_text(state).splitlines()[0].strip() if _first_user_text(state) else ""
+        question = _active_user_text(state).splitlines()[0].strip()
         title = f"{self.title_prefix}: {question[:60]}" if question else f"{self.title_prefix} run complete"
 
         answer = _last_assistant_text(state)

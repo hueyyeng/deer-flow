@@ -93,6 +93,27 @@ def test_title_with_trailing_space_and_unicode_is_header_safe(monkeypatch):
     assert "日本語レポート完了" in calls[0].content.decode()
 
 
+def test_ignores_hidden_durable_context_messages_in_title(monkeypatch):
+    calls = _patch_client(monkeypatch, lambda request: httpx.Response(200, text="ok"))
+    middleware = NtfyCompletionMiddleware(url="https://ntfy.example/deerflow")
+    hidden = _Message("human", "<durable_context_data>\nactive goal: ...\n</durable_context_data>")
+    hidden.additional_kwargs = {"durable_context_data": True, "deerflow_content_kind": "durable_context"}
+    state = {
+        "messages": [
+            hidden,
+            _Message("human", "Dashboard monitoring system"),
+            _Message("ai", "Report ready."),
+            hidden,
+        ]
+    }
+
+    asyncio.run(middleware.aafter_agent(state, _Runtime({"run_id": "run-durable"})))
+
+    assert len(calls) == 1
+    assert calls[0].url.params["title"] == "DeerFlow: Dashboard monitoring system"
+    assert "Report ready." in calls[0].content.decode()
+
+
 def test_dedupes_repeated_entries_for_same_run(monkeypatch):
     calls = _patch_client(monkeypatch, lambda request: httpx.Response(200, text="ok"))
     middleware = NtfyCompletionMiddleware(url="https://ntfy.example/deerflow")
