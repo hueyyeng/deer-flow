@@ -1,6 +1,6 @@
 "use client";
 
-import type { ComponentType, JSX } from "react";
+import { useState, type ComponentProps, type ComponentType, type JSX } from "react";
 import type { Components, ExtraProps } from "streamdown";
 
 import {
@@ -41,15 +41,67 @@ export function toStreamdownComponents(
   return components as unknown as Components;
 }
 
+/**
+ * Streamdown's default image renderer wraps <img> in a <div> for hover/download
+ * chrome. Markdown puts ![alt](url) inside a <p>, so that <div> becomes an
+ * illegal descendant of <p> and triggers a React hydration error. Use inline-
+ * only elements so both standalone and inline images produce valid HTML.
+ */
+export function InlineSafeImage({
+  src,
+  alt,
+  title,
+  className,
+  node: _node,
+  onError,
+  ...props
+}: ComponentProps<"img"> & { node?: unknown }) {
+  const [failed, setFailed] = useState(false);
+  if (!src) return null;
+  return (
+    <span className="group relative my-4 inline-block max-w-full align-middle">
+      {failed ? (
+        <span className="text-muted-foreground text-xs italic">
+          {alt?.trim() ? alt : "Image not available"}
+        </span>
+      ) : (
+        <img
+          {...props}
+          src={src}
+          alt={alt ?? ""}
+          title={title}
+          className={cn("max-w-full rounded-lg", className)}
+          onError={(event) => {
+            setFailed(true);
+            onError?.(event);
+          }}
+        />
+      )}
+    </span>
+  );
+}
+
+function withInlineSafeImage(components?: Components): Components {
+  return toStreamdownComponents({
+    img: InlineSafeImage,
+    ...(components as StreamdownComponentOverrides | undefined),
+  });
+}
+
 export function SafeStreamdown({
   children,
   plugins = streamdownRenderingPlugins,
+  components,
   ...props
 }: ClipboardSafeStreamdownProps) {
   const safeChildren = useSafeStreamdownChildren(children);
 
   return (
-    <ClipboardSafeStreamdown plugins={plugins} {...props}>
+    <ClipboardSafeStreamdown
+      plugins={plugins}
+      components={withInlineSafeImage(components)}
+      {...props}
+    >
       {safeChildren}
     </ClipboardSafeStreamdown>
   );
@@ -59,6 +111,7 @@ export function SafeMessageResponse({
   children,
   className,
   plugins = streamdownRenderingPlugins,
+  components,
   ...props
 }: ClipboardSafeStreamdownProps) {
   const safeChildren = useSafeStreamdownChildren(children);
@@ -73,6 +126,7 @@ export function SafeMessageResponse({
         className,
       )}
       plugins={plugins}
+      components={withInlineSafeImage(components)}
       {...props}
     >
       {safeChildren}

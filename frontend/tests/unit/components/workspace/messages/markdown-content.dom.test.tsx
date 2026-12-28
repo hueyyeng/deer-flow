@@ -40,6 +40,22 @@ describe("MarkdownContent bounded streaming cadence", () => {
   });
 });
 
+describe("MarkdownContent images (DOM)", () => {
+  it("does not nest block elements inside a paragraph for markdown images", () => {
+    const { container } = render(
+      <MarkdownContent
+        content="![PlayStation CPU diagram](https://example.com/cpu.png)"
+        isLoading={false}
+      />,
+    );
+    const img = container.querySelector("img");
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute("src")).toBe("https://example.com/cpu.png");
+    expect(container.querySelectorAll("p div")).toHaveLength(0);
+    expect(container.querySelector('[data-streamdown="image-wrapper"]')).toBeNull();
+  });
+});
+
 describe("MarkdownContent streaming list transitions (DOM)", () => {
   it("reveals the same list item with marker animation when content arrives", async () => {
     const { container, rerender } = render(
