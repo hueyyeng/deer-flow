@@ -2,8 +2,44 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useThread } from "@/components/workspace/messages/context";
+import { getToolCalls } from "@/core/messages/tool-calls";
 
 import { loadArtifactContent, loadArtifactContentFromToolCall } from "./loader";
+
+const ARTIFACT_WRITE_TOOL_NAMES = new Set(["write_file", "str_replace"]);
+
+// Return a stable token for the newest tool write that touches this artifact.
+// It changes again when that call's result arrives, so the open preview refetches
+// while a run is still streaming without polling when the workspace is idle.
+function getLatestArtifactWriteTick(
+  messages: readonly unknown[],
+  filepath: string,
+): string | undefined {
+  const completedToolCallIds = new Set<string>();
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (typeof message !== "object" || message === null) continue;
+    const record = message as Record<string, unknown>;
+    if (record.type === "tool") {
+      if (typeof record.tool_call_id === "string") {
+        completedToolCallIds.add(record.tool_call_id);
+      }
+      continue;
+    }
+    if (record.type !== "ai") continue;
+    for (const call of getToolCalls(record)) {
+      if (!ARTIFACT_WRITE_TOOL_NAMES.has(call.name)) continue;
+      const args =
+        typeof call.args === "object" && call.args !== null
+          ? (call.args as Record<string, unknown>)
+          : undefined;
+      if (args?.path !== filepath) continue;
+      const id = call.id ?? "";
+      return `${id}:${completedToolCallIds.has(id) ? "result" : "call"}`;
+    }
+  }
+  return undefined;
+}
 
 export function useArtifactContent({
   filepath,
@@ -58,6 +94,26 @@ export function useArtifactContent({
       void refetch().catch(() => undefined);
     }
   }, [enabled, isWriteFile, refetch, thread.isLoading]);
+
+  const writeTick = useMemo(
+    () =>
+      isWriteFile
+        ? undefined
+        : getLatestArtifactWriteTick(thread.messages, filepath),
+    [filepath, isWriteFile, thread.messages],
+  );
+  const lastWriteRef = useRef({ filepath, tick: writeTick });
+  useEffect(() => {
+    const previous = lastWriteRef.current;
+    lastWriteRef.current = { filepath, tick: writeTick };
+    if (previous.filepath !== filepath || previous.tick === writeTick) {
+      return;
+    }
+    if (!enabled || isWriteFile) {
+      return;
+    }
+    void refetch().catch(() => undefined);
+  }, [enabled, filepath, isWriteFile, refetch, writeTick]);
 
   const loadFullContent = useCallback(() => {
     setFullContentSelection({ filepath, threadId });

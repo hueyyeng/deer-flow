@@ -56,6 +56,71 @@ describe("useArtifactContent", () => {
     mockedLoadArtifactContent.mockReset();
   });
 
+  it("refetches the open artifact when a tool write starts and completes", async () => {
+    let content = "v1";
+    mockedLoadArtifactContent.mockImplementation(async () => ({
+      content,
+      url: filepath,
+      sha256: undefined,
+      truncated: false,
+      previewBytes: content.length,
+      totalBytes: content.length,
+    }));
+
+    const { result, rerender } = renderHook(
+      () => useArtifactContent({ filepath, threadId: "thread-a", enabled: true }),
+      { wrapper: createWrapper() },
+    );
+    await waitFor(() => {
+      expect(result.current.content).toBe("v1");
+    });
+
+    const writeCall = {
+      type: "ai",
+      id: "msg-ai-write",
+      content: "",
+      tool_calls: [
+        {
+          id: "call-write",
+          name: "write_file",
+          type: "tool_call",
+          args: { path: filepath, content: "v2" },
+        },
+      ],
+    };
+    content = "v2";
+    mockedUseThread.mockReturnValue({
+      thread: { isLoading: true, messages: [writeCall] },
+      isMock: false,
+    } as never);
+    rerender();
+    await waitFor(() => {
+      expect(result.current.content).toBe("v2");
+    });
+
+    content = "v3";
+    mockedUseThread.mockReturnValue({
+      thread: {
+        isLoading: true,
+        messages: [
+          writeCall,
+          {
+            type: "tool",
+            id: "msg-tool-write",
+            tool_call_id: "call-write",
+            name: "write_file",
+            content: "OK",
+          },
+        ],
+      },
+      isMock: false,
+    } as never);
+    rerender();
+    await waitFor(() => {
+      expect(result.current.content).toBe("v3");
+    });
+  });
+
   it("keeps a full-content request scoped to its thread", async () => {
     const { result, rerender } = renderHook(
       ({ threadId }: { threadId: string }) =>

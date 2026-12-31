@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it } from "@rstest/core";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 
 import { ArtifactFilePreview } from "@/components/workspace/artifacts/artifact-file-preview";
 import { I18nProvider } from "@/core/i18n/context";
@@ -30,6 +36,55 @@ describe("Markdown artifact images", () => {
     expect((await screen.findByAltText("Chart")).getAttribute("src")).toBe(
       "/api/threads/first/artifacts/mnt/user-data/outputs/chart.png",
     );
+  });
+
+  it("renders rewritten markdown content in place", async () => {
+    const report = (content: string) => (
+      <I18nProvider initialLocale="en-US">
+        <ArtifactFilePreview
+          content={content}
+          language="markdown"
+          scrollKey="stable-report"
+          artifact={{
+            filepath: "/mnt/user-data/outputs/report.md",
+            threadId: "first",
+          }}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(report("# Old heading\n\nOld body"));
+    expect(await screen.findByText("Old heading")).toBeTruthy();
+
+    rerender(report("# New heading\n\nNew body"));
+    await waitFor(() => {
+      expect(screen.getByText("New heading")).toBeTruthy();
+      expect(screen.queryByText("Old heading")).toBeNull();
+      expect(screen.queryByText("Old body")).toBeNull();
+    });
+  });
+
+  it("re-renders an image after the rewritten report replaces a failed source", async () => {
+    const report = (content: string) => (
+      <I18nProvider initialLocale="en-US">
+        <ArtifactFilePreview
+          content={content}
+          language="markdown"
+          scrollKey="stable-report"
+          artifact={{
+            filepath: "/mnt/user-data/outputs/report.md",
+            threadId: "first",
+          }}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(report("![Chart](missing.png)"));
+    fireEvent.error(await screen.findByAltText("Chart"));
+    expect(screen.getByText("Chart")).toBeTruthy();
+
+    rerender(report("![Chart](chart.png)"));
+    expect(
+      (await screen.findByAltText("Chart")).getAttribute("src"),
+    ).toBe("/api/threads/first/artifacts/mnt/user-data/outputs/chart.png");
   });
 
   it("updates image destinations when unchanged content moves to another artifact or thread", async () => {

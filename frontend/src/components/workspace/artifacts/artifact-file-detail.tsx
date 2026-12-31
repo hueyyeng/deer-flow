@@ -99,8 +99,8 @@ export function ArtifactFileDetail({
   const isAdmin = user?.system_role === "admin";
   const {
     artifacts,
-    setOpen,
     select,
+    clearSelection,
     drafts,
     setDrafts,
     editingPath,
@@ -309,6 +309,26 @@ export function ArtifactFileDetail({
   const confirmDiscard = useCallback(() => {
     return !isDirty || window.confirm(t.artifactEditing.discardChanges);
   }, [isDirty, t.artifactEditing.discardChanges]);
+
+  const closeDetail = useCallback(() => {
+    if (
+      hasUnsavedDrafts &&
+      !window.confirm(t.artifactEditing.discardChanges)
+    ) {
+      return;
+    }
+    setDrafts({});
+    setEditingPath(null);
+    // Return to the artifact list instead of collapsing the slideover; the
+    // top-right Artifacts trigger owns opening and closing the panel.
+    clearSelection();
+  }, [
+    clearSelection,
+    hasUnsavedDrafts,
+    setDrafts,
+    setEditingPath,
+    t.artifactEditing.discardChanges,
+  ]);
 
   const discardDraft = useCallback(() => {
     const hasCompleteContent =
@@ -680,16 +700,7 @@ export function ArtifactFileDetail({
             <ArtifactAction
               icon={XIcon}
               label={t.common.close}
-              onClick={() => {
-                if (
-                  !hasUnsavedDrafts ||
-                  window.confirm(t.artifactEditing.discardChanges)
-                ) {
-                  setDrafts({});
-                  setEditingPath(null);
-                  setOpen(false);
-                }
-              }}
+              onClick={closeDetail}
               tooltip={t.common.close}
             />
           </ArtifactActions>

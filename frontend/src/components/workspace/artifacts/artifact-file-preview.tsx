@@ -72,6 +72,15 @@ export function ArtifactPreviewError({
   );
 }
 
+function markdownContentRevision(content: string) {
+  let hash = 2166136261;
+  for (let index = 0; index < content.length; index += 1) {
+    hash ^= content.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${content.length}:${(hash >>> 0).toString(36)}`;
+}
+
 export function formatArtifactBytes(bytes: number | undefined) {
   if (bytes === undefined) return undefined;
   if (bytes < 1024) return `${bytes} B`;
@@ -212,6 +221,10 @@ export function ArtifactFilePreview({
       language === "markdown" ? extractCitationSources(content ?? "") : [],
     [content, language],
   );
+  const markdownRevision = useMemo(
+    () => (language === "markdown" ? markdownContentRevision(content) : ""),
+    [content, language],
+  );
 
   useEffect(() => {
     scrollPositionRef.current = { x: 0, y: 0 };
@@ -330,8 +343,15 @@ export function ArtifactFilePreview({
         data-testid="artifact-markdown-preview"
       >
         <SafeStreamdown
-          // Streamdown memoizes blocks by content, not the image URL resolver.
-          key={JSON.stringify([scrollKey, filepath, threadId, Boolean(isMock)])}
+          // Streamdown memoizes blocks by content, not the image URL resolver,
+          // and can keep stale block state across whole-file rewrites.
+          key={JSON.stringify([
+            scrollKey,
+            filepath,
+            threadId,
+            Boolean(isMock),
+            markdownRevision,
+          ])}
           className="min-w-0"
           {...artifactMarkdownPlugins}
           mode={onTextSelection ? "static" : undefined}

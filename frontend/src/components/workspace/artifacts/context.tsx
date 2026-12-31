@@ -24,6 +24,7 @@ export interface ArtifactsContextType {
   selectedArtifact: string | null;
   autoSelect: boolean;
   select: (artifact: string, autoSelect?: boolean) => void;
+  clearSelection: () => void;
   deselect: () => void;
 
   open: boolean;
@@ -116,8 +117,10 @@ export function ArtifactsProvider({
     setArtifacts(persisted?.artifacts ?? []);
     setSelectedArtifact(persisted?.selectedArtifact ?? null);
     setOpen(persisted?.open ?? env.NEXT_PUBLIC_STATIC_WEBSITE_ONLY === "true");
-    setAutoOpen(true);
-    setAutoSelect(!persisted?.selectedArtifact);
+    setAutoOpen(persisted ? persisted.open : true);
+    setAutoSelect(
+      persisted ? persisted.open && !persisted.selectedArtifact : true,
+    );
     setEditingPath(null);
     hydratedPathRef.current = pathname;
   }, [pathname]);
@@ -149,6 +152,11 @@ export function ArtifactsProvider({
     [isolatedPath, setSidebarOpen, setSelectedArtifact, setAutoSelect],
   );
 
+  const clearSelection = useCallback(() => {
+    setSelectedArtifact(null);
+    setAutoSelect(false);
+  }, []);
+
   const deselect = useCallback(() => {
     setSelectedArtifact(null);
     setAutoSelect(true);
@@ -163,15 +171,17 @@ export function ArtifactsProvider({
     autoOpen,
     autoSelect,
     setOpen: (isOpen: boolean) => {
-      if (!isOpen && autoOpen) {
+      if (!isOpen) {
         setAutoOpen(false);
         setAutoSelect(false);
+        setSelectedArtifact(null);
       }
       setOpen(isOpen);
     },
 
     selectedArtifact,
     select,
+    clearSelection,
     deselect,
 
     drafts,

@@ -56,11 +56,13 @@ export function InlineSafeImage({
   onError,
   ...props
 }: ComponentProps<"img"> & { node?: unknown }) {
-  const [failed, setFailed] = useState(false);
+  // Key the failure by its source so a rewritten artifact's image renders
+  // again instead of staying on the old "Image not available" fallback.
+  const [failedSrc, setFailedSrc] = useState<string | Blob>();
   if (!src) return null;
   return (
     <span className="group relative my-4 inline-block max-w-full align-middle">
-      {failed ? (
+      {failedSrc === src ? (
         <span className="text-muted-foreground text-xs italic">
           {alt?.trim() ? alt : "Image not available"}
         </span>
@@ -72,7 +74,7 @@ export function InlineSafeImage({
           title={title}
           className={cn("max-w-full rounded-lg", className)}
           onError={(event) => {
-            setFailed(true);
+            setFailedSrc(src);
             onError?.(event);
           }}
         />

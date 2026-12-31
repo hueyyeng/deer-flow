@@ -202,6 +202,23 @@ export function canBrowserPreviewFile(filepath: string) {
   return browserPreviewExtensions.has(getFileExtension(filepath));
 }
 
+const thumbnailImageExtensions = new Set([
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "svg",
+  "bmp",
+  "ico",
+  "apng",
+  "avif",
+]);
+
+export function isThumbnailImageFile(filepath: string) {
+  return thumbnailImageExtensions.has(getFileExtension(filepath));
+}
+
 export function getFileExtensionDisplayName(filepath: string) {
   const fileName = getFileName(filepath);
   const extension = fileName.split(".").pop()!.toLocaleLowerCase();

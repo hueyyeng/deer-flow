@@ -385,3 +385,41 @@ describe("ArtifactFileList archive download", () => {
     });
   });
 });
+
+describe("ArtifactFileList image thumbnails", () => {
+  const IMAGE_PNG = "/mnt/user-data/outputs/chart.png";
+  const IMAGE_JPG = "/mnt/user-data/outputs/figure.jpg";
+  const PDF_PAPER = "/mnt/user-data/outputs/paper.pdf";
+
+  it("shows image thumbnails while leaving PDFs with their file icon", () => {
+    const view = renderList({
+      files: [...files, IMAGE_PNG, IMAGE_JPG, PDF_PAPER],
+    });
+
+    const thumbnails = Array.from(view.container.querySelectorAll("img"));
+    expect(thumbnails).toHaveLength(2);
+    expect(thumbnails.map((image) => image.getAttribute("src"))).toEqual([
+      expect.stringContaining(
+        `/api/threads/thread-1/artifacts${IMAGE_PNG}`,
+      ),
+      expect.stringContaining(
+        `/api/threads/thread-1/artifacts${IMAGE_JPG}`,
+      ),
+    ]);
+    expect(thumbnails[0]?.getAttribute("loading")).toBe("lazy");
+    expect(thumbnails[0]?.getAttribute("alt")).toBe("chart.png thumbnail");
+    expect(
+      screen.getByRole("button", { name: "paper.pdf PDF" }),
+    ).toBeTruthy();
+  });
+
+  it("falls back to the file icon when an image thumbnail fails", () => {
+    renderList({ files: [IMAGE_PNG] });
+
+    const thumbnail = screen.getByAltText("chart.png thumbnail");
+    fireEvent.error(thumbnail);
+
+    expect(screen.queryByAltText("chart.png thumbnail")).toBeNull();
+    expect(screen.getByRole("button", { name: "chart.png PNG" })).toBeTruthy();
+  });
+});

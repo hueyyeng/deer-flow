@@ -1,8 +1,14 @@
 import type { Message } from "@langchain/langgraph-sdk";
 import { afterEach, beforeEach, describe, expect, it, rs } from "@rstest/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import type { PropsWithChildren } from "react";
+
+const artifactActions = rs.hoisted(() => ({
+  select: rs.fn(),
+  clearSelection: rs.fn(),
+  setOpen: rs.fn(),
+}));
 
 const mocks = rs.hoisted(() => ({
   messages: [] as Message[],
@@ -37,11 +43,12 @@ rs.mock("@/components/workspace/artifacts/context", () => ({
     setArtifacts: rs.fn(),
     selectedArtifact: null,
     autoSelect: false,
-    select: rs.fn(),
+    select: artifactActions.select,
+    clearSelection: artifactActions.clearSelection,
     deselect: rs.fn(),
     open: true,
     autoOpen: false,
-    setOpen: rs.fn(),
+    setOpen: artifactActions.setOpen,
     drafts: {},
     setDrafts: rs.fn(),
     editingPath: null,
@@ -172,6 +179,19 @@ describe("ArtifactFileDetail unknown file types", () => {
       ).toHaveLength(2);
     },
   );
+});
+
+describe("ArtifactFileDetail navigation", () => {
+  it("returns to the artifact list without collapsing the slideover", () => {
+    mocks.artifactContent.content = "# Report";
+    mocks.artifactContent.sha256 = "a".repeat(64);
+
+    const view = renderDetail("/mnt/user-data/outputs/report.md");
+    fireEvent.click(view.getByRole("button", { name: "Close" }));
+
+    expect(artifactActions.clearSelection).toHaveBeenCalledTimes(1);
+    expect(artifactActions.setOpen).not.toHaveBeenCalled();
+  });
 });
 
 afterEach(() => {

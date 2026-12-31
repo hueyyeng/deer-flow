@@ -12,15 +12,49 @@ import {
   getArtifactArchiveManifest,
   MAX_ARTIFACT_ARCHIVE_FILES,
 } from "@/core/artifacts/api";
+import { urlOfArtifact } from "@/core/artifacts/utils";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { useI18n } from "@/core/i18n/hooks";
 import { installSkill, SkillRequestError } from "@/core/skills/api";
 import { isStaticWebsiteOnly } from "@/core/static-mode";
-import { getFileExtensionDisplayName, getFileName } from "@/core/utils/files";
+import {
+  getFileExtensionDisplayName,
+  getFileName,
+  isThumbnailImageFile,
+} from "@/core/utils/files";
 import { cn } from "@/lib/utils";
 
 import { ArtifactDownloadButton } from "./artifact-download-button";
 import { useArtifacts } from "./context";
+
+function ArtifactFileThumbnail({
+  filepath,
+  threadId,
+}: {
+  filepath: string;
+  threadId: string;
+}) {
+  const [failedSrc, setFailedSrc] = useState<string>();
+  if (!isThumbnailImageFile(filepath)) {
+    return <FileTypeIcon filename={filepath} />;
+  }
+  const src = urlOfArtifact({ filepath, threadId });
+  if (failedSrc === src) {
+    return <FileTypeIcon filename={filepath} />;
+  }
+  return (
+    <span className="bg-muted size-11 shrink-0 overflow-hidden rounded-xl">
+      <img
+        alt={`${getFileName(filepath)} thumbnail`}
+        className="size-full object-cover"
+        decoding="async"
+        loading="lazy"
+        src={src}
+        onError={() => setFailedSrc(src)}
+      />
+    </span>
+  );
+}
 
 export function ArtifactFileList({
   archiveDownloadsEnabled = true,
@@ -162,7 +196,7 @@ export function ArtifactFileList({
               onClick={() => handleClick(file)}
               className="focus-visible:ring-ring flex min-w-0 flex-1 items-center gap-3 rounded-lg p-2 text-left outline-none focus-visible:ring-2"
             >
-              <FileTypeIcon filename={file} />
+              <ArtifactFileThumbnail filepath={file} threadId={threadId} />
               <span className="min-w-0 flex-1 space-y-1">
                 <FileName
                   filename={getFileName(file)}

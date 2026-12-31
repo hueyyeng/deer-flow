@@ -10,7 +10,7 @@ import { useArtifacts } from "./context";
 
 export const ArtifactTrigger = () => {
   const { t } = useI18n();
-  const { artifacts, setOpen: setArtifactsOpen } = useArtifacts();
+  const { artifacts, open, setOpen: setArtifactsOpen } = useArtifacts();
   const sidecar = useMaybeSidecar();
 
   if (!artifacts || artifacts.length === 0) {
@@ -24,6 +24,10 @@ export const ArtifactTrigger = () => {
         variant="ghost"
         data-testid="artifact-trigger"
         onClick={() => {
+          if (open) {
+            setArtifactsOpen(false);
+            return;
+          }
           sidecar?.close();
           setArtifactsOpen(true);
         }}

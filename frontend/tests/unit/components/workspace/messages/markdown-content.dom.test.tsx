@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, rs } from "@rstest/core";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+} from "@testing-library/react";
 
 import { MarkdownContent } from "@/components/workspace/messages/markdown-content";
 
@@ -41,6 +47,32 @@ describe("MarkdownContent bounded streaming cadence", () => {
 });
 
 describe("MarkdownContent images (DOM)", () => {
+  it("retries an image after its source is replaced following a failure", async () => {
+    const { container, rerender } = render(
+      <MarkdownContent
+        content="![Diagram](https://example.com/broken.png)"
+        isLoading={false}
+      />,
+    );
+    const broken = container.querySelector("img");
+    expect(broken).not.toBeNull();
+    fireEvent.error(broken!);
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toContain("Diagram");
+
+    rerender(
+      <MarkdownContent
+        content="![Diagram](https://example.com/fixed.png)"
+        isLoading={false}
+      />,
+    );
+    await waitFor(() =>
+      expect(container.querySelector("img")?.getAttribute("src")).toBe(
+        "https://example.com/fixed.png",
+      ),
+    );
+  });
+
   it("does not nest block elements inside a paragraph for markdown images", () => {
     const { container } = render(
       <MarkdownContent
