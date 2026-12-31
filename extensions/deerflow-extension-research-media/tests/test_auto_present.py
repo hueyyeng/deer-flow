@@ -24,6 +24,7 @@ def test_auto_present_returns_only_new_deliverables(monkeypatch, tmp_path):
     (tmp_path / "ps1_report.md").write_text("# report")
     (tmp_path / "research_doc_bbb.pdf").write_bytes(b"%PDF")
     (tmp_path / "web_search-123.txt").write_text("internal")
+    (tmp_path / "research_image_candidates.json").write_text("{\"images\":[]}")
     (tmp_path / ".hidden.png").write_bytes(b"hidden")
     monkeypatch.setattr(
         "deerflow_extension_research_media.auto_present._outputs_dir",

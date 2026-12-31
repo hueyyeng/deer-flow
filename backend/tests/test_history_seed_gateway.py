@@ -371,6 +371,23 @@ async def test_checkpoint_seed_rejects_metadata_replaced_after_snapshot_read(his
 
 
 @pytest.mark.asyncio
+async def test_compacted_checkpoint_history_is_seeded(history_gateway):
+    """Compaction's head-only tail must not erase earlier retained messages."""
+    db = history_gateway
+    thread_id = "compacted-checkpoint"
+    await db.app.state.thread_store.create(thread_id)
+    full = [HumanMessage(id="h1", content="first prompt"), AIMessage(id="a1", content="first answer")]
+    parent = await _write_checkpoint(db.app.state.checkpointer, thread_id, "pre-compaction", full, step=1)
+    tail = [HumanMessage(id="h2", content="continue"), AIMessage(id="a2", content="final report")]
+    await _write_checkpoint(db.app.state.checkpointer, thread_id, "post-compaction", tail, step=2, parent_config=parent)
+
+    await services.ensure_checkpoint_history_seeded(_request(db), thread_id=thread_id, assistant_id=None)
+    rows = await db.events.list_messages(thread_id, user_id=None)
+    assert [row["content"]["id"] for row in rows] == ["h1", "a1", "h2", "a2"]
+    assert all(row["metadata"]["checkpoint_history_seed"] is True for row in rows)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("empty_checkpoint", [False, True])
 async def test_no_history_does_not_reserve_an_active_thread(history_gateway, empty_checkpoint):
     db = history_gateway

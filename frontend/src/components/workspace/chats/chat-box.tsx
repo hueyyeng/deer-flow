@@ -468,13 +468,13 @@ const ChatBoxContent: React.FC<
               description="Select an artifact to view its details"
             />
           ) : (
-            <div className="flex size-full max-w-(--container-width-sm) flex-col justify-center p-4 pt-8">
+            <div className="flex size-full max-w-(--container-width-lg) flex-col p-4 pt-8">
               <header className="shrink-0">
                 <h2 className="text-lg font-medium">Artifacts</h2>
               </header>
               <ScrollArea className="min-h-0 grow">
                 <ArtifactFileList
-                  className="max-w-(--container-width-sm) p-4 pt-12"
+                  className="p-4 pt-6"
                   files={artifacts}
                   threadId={threadId}
                 />

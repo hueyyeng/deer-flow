@@ -2407,6 +2407,12 @@ async def get_thread_history(
                 outcome = materialized_values.get(GOAL_OUTCOME_CHANNEL)
                 if isinstance(outcome, dict) and outcome.get("status") == "achieved":
                     values[GOAL_OUTCOME_CHANNEL] = outcome
+                # The chat panel recovers middleware-presented artifacts from the
+                # history head when it opens or reloads a thread. Without this,
+                # a follow-up run would only surface present_files paths found in
+                # visible messages and drop earlier research outputs.
+                if isinstance(artifacts := materialized_values.get("artifacts"), list):
+                    values["artifacts"] = [artifact for artifact in artifacts if isinstance(artifact, str)]
                 messages = materialized_values.get("messages")
                 if messages:
                     serialized_msgs = serialize_channel_values_for_api({"messages": messages}).get("messages", [])

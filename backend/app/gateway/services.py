@@ -31,7 +31,7 @@ from langgraph.types import Command
 from app.gateway.auth.session_cookie import ACCESS_TOKEN_COOKIE_NAME
 from app.gateway.auth_disabled import AUTH_DISABLED_USER_ID, AUTH_SOURCE_INTERNAL, AUTH_SOURCE_SESSION, get_auth_disabled_user, is_auth_disabled
 from app.gateway.authz import require_cancel_permission_if, resolve_route_permissions
-from app.gateway.checkpoint_lineage import checkpoint_configurable, checkpoint_exists, checkpoint_messages
+from app.gateway.checkpoint_lineage import checkpoint_exists, checkpoint_messages
 from app.gateway.deps import get_checkpointer, get_local_provider, get_run_context, get_run_manager, get_run_store, get_stream_bridge, is_admin_user
 from app.gateway.history_seed import reserve_history_seed, write_history_seed
 from app.gateway.internal_auth import (
@@ -2361,13 +2361,39 @@ async def apply_checkpoint_to_run_config(
         configurable["checkpoint_map"] = checkpoint_map
 
 
+HISTORY_SEED_MAX_SNAPSHOTS = 2000
+
+
+async def collect_checkpoint_history_messages(
+    accessor: CheckpointStateAccessor,
+    config: dict[str, Any],
+) -> list[Any]:
+    """Collect every visible message retained across a thread's checkpoint history.
+
+    Compaction replaces the ``messages`` channel with a summary plus a short
+    tail, so the checkpoint head alone cannot rebuild a compacted transcript.
+    Snapshots are walked oldest-to-newest and deduplicated by message id while
+    keeping each message's earliest position, matching the canonical feed's
+    identity ordering.
+    """
+    snapshots = await accessor.ahistory(config, limit=HISTORY_SEED_MAX_SNAPSHOTS)
+    ordered: dict[Any, Any] = {}
+    for snapshot in reversed(snapshots):
+        for message in checkpoint_messages(snapshot):
+            identity = _message_identifier(message) or id(message)
+            # Later copies refresh content without moving the message's
+            # original chronological position.
+            ordered[identity] = message
+    return list(ordered.values())
+
+
 async def ensure_checkpoint_history_seeded(
     request: Request,
     *,
     thread_id: str,
     assistant_id: str | None,
 ) -> None:
-    """Backfill an empty run-event feed from an existing checkpoint head.
+    """Backfill an empty run-event feed from retained checkpoint history.
 
     No-op unless the feed is empty AND a checkpoint head with messages
     exists — i.e. a legacy checkpoint-only thread facing its first journaled
@@ -2406,8 +2432,8 @@ async def ensure_checkpoint_history_seeded(
         if await get_checkpointer(request).aget_tuple(checkpoint_config) is None:
             return
 
-        snapshot = await read_head()
-        messages = checkpoint_messages(snapshot)
+        accessor, config = await abuild_checkpoint_state_accessor(request, thread_id=thread_id, assistant_id=assistant_id)
+        messages = await collect_checkpoint_history_messages(accessor, config)
         if not messages:
             return
 
@@ -2415,7 +2441,6 @@ async def ensure_checkpoint_history_seeded(
             messages,
             thread_id=thread_id,
             run_id_prefix=f"checkpoint-seed-{thread_id}",
-            checkpoint_id=checkpoint_configurable(snapshot).get("checkpoint_id"),
         )
         if not events:
             return

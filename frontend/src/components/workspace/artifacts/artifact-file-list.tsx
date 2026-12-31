@@ -184,7 +184,7 @@ export function ArtifactFileList({
           </p>
         </div>
       )}
-      <ul className="grid w-full grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))] gap-2">
+      <ul className="grid w-full grid-cols-[repeat(auto-fit,minmax(min(100%,13.5rem),1fr))] gap-2">
         {files.map((file) => (
           <li
             key={file}

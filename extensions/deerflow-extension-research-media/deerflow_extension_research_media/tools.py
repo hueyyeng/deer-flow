@@ -14,6 +14,7 @@ import ipaddress
 import json
 import logging
 import socket
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
@@ -31,8 +32,28 @@ VIRTUAL_OUTPUTS = f"{VIRTUAL_PATH_PREFIX}/outputs"
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_PDF_BYTES = 25 * 1024 * 1024
 MAX_IMAGE_EDGE = 1600
+MIN_IMAGE_EDGE = 64
 MAX_REDIRECTS = 3
 DEFAULT_TIMEOUT = 20.0
+
+# Deep research evidence archive: Tavily's top-level image list is capped at
+# about five, while each search result carries an `images` array extracted from
+# that source article (typically 4-40 images). Archive those candidates instead
+# of only the few figures the model chooses to cite. The caps remain a safety
+# bound, not a relevance filter.
+DEFAULT_MAX_IMAGES = 20
+MAX_ALLOWED_IMAGES = 50
+MAX_IMAGES_PER_SOURCE = 30
+MAX_CONCURRENT_DOWNLOADS = 6
+CANDIDATES_MANIFEST_NAME = "research_image_candidates.json"
+
+
+@dataclass(frozen=True)
+class _ImageCandidate:
+    image_url: str
+    source_url: str = ""
+    title: str = ""
+    description: str = ""
 
 
 def _public_ip(url: str) -> str | None:
@@ -130,7 +151,7 @@ def _normalize_image(raw: bytes) -> tuple[bytes, str, int, int] | None:
             if fmt not in ("JPEG", "PNG", "WEBP", "GIF"):
                 return None
             width, height = image.size
-            if width < 32 or height < 32:
+            if width < MIN_IMAGE_EDGE or height < MIN_IMAGE_EDGE:
                 return None
             if max(width, height) > MAX_IMAGE_EDGE:
                 scale = MAX_IMAGE_EDGE / max(width, height)
@@ -149,88 +170,265 @@ def _normalize_image(raw: bytes) -> tuple[bytes, str, int, int] | None:
         return None
 
 
-def _tavily_images(items: object) -> list[tuple[str, str]]:
-    """Return (image_url, description) pairs from Tavily's images field."""
-    out: list[tuple[str, str]] = []
-    if not isinstance(items, list):
-        return out
-    for entry in items:
-        if isinstance(entry, str):
-            out.append((entry, ""))
-        elif isinstance(entry, dict):
-            url = entry.get("url") or entry.get("image_url")
-            desc = entry.get("description") or entry.get("title") or ""
-            if isinstance(url, str):
-                out.append((url, str(desc)))
-    return out
+def _image_entry(entry: object) -> tuple[str, str] | None:
+    if isinstance(entry, str):
+        url = entry.strip()
+        return (url, "") if url else None
+    if isinstance(entry, dict):
+        url = entry.get("url") or entry.get("image_url")
+        if not isinstance(url, str) or not url.strip():
+            return None
+        desc = entry.get("description") or entry.get("title") or entry.get("alt") or ""
+        return url.strip(), str(desc) if desc is not None else ""
+    return None
+
+
+def _tavily_image_candidates(response: object) -> list[_ImageCandidate]:
+    """Collect image candidates from both article results and top-level hits.
+
+    Tavily returns a small top-level ``images`` list plus an ``images`` array
+    inside every result object containing images extracted from that source
+    article. Read both so article figures are archived instead of only a
+    handful of top-level picks.
+    """
+    if not isinstance(response, dict):
+        return []
+
+    candidates: list[_ImageCandidate] = []
+    seen_urls: set[str] = set()
+    results = response.get("results")
+    if isinstance(results, list):
+        for result in results:
+            if not isinstance(result, dict):
+                continue
+            page_url = result.get("url") if isinstance(result.get("url"), str) else ""
+            title = result.get("title") if isinstance(result.get("title"), str) else ""
+            entries = result.get("images")
+            if not isinstance(entries, list):
+                continue
+            per_source = 0
+            for entry in entries:
+                parsed = _image_entry(entry)
+                if parsed is None:
+                    continue
+                image_url, description = parsed
+                if image_url in seen_urls:
+                    continue
+                seen_urls.add(image_url)
+                candidates.append(
+                    _ImageCandidate(
+                        image_url,
+                        source_url=page_url,
+                        title=title[:300],
+                        description=description[:300],
+                    )
+                )
+                per_source += 1
+                if per_source >= MAX_IMAGES_PER_SOURCE:
+                    break
+
+    # The top-level list also carries query-relevant images. Add any that were
+    # not already attributed to an article source (usually only ~5).
+    top_images = response.get("images")
+    if isinstance(top_images, list):
+        for entry in top_images:
+            parsed = _image_entry(entry)
+            if parsed is None:
+                continue
+            image_url, description = parsed
+            if image_url in seen_urls:
+                continue
+            seen_urls.add(image_url)
+            candidates.append(
+                _ImageCandidate(image_url, description=description[:300])
+            )
+    return candidates
+
+
+async def _download_image_candidate(
+    candidate: _ImageCandidate,
+) -> tuple[_ImageCandidate, str, bytes, str, int, int] | None:
+    safe = await asyncio.to_thread(_safe_url, candidate.image_url)
+    if not safe:
+        return None
+    downloaded = await _fetch_bytes(safe, max_bytes=MAX_IMAGE_BYTES, timeout=DEFAULT_TIMEOUT)
+    if downloaded is None:
+        return None
+    raw, final_url, content_type = downloaded
+    if content_type and not content_type.startswith("image/"):
+        return None
+    normalized = await asyncio.to_thread(_normalize_image, raw)
+    if normalized is None:
+        return None
+    data, ext, width, height = normalized
+    return candidate, final_url, data, ext, width, height
+
+
+def _merge_candidates_manifest(
+    workspace: Path, query: str, figures: list[dict[str, Any]]
+) -> str:
+    """Merge this call's downloaded figures into the thread evidence manifest."""
+    path = workspace / CANDIDATES_MANIFEST_NAME
+    existing: list[Any] = []
+    if path.is_file():
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict) and isinstance(parsed.get("images"), list):
+                existing = parsed["images"]
+        except (OSError, ValueError):
+            existing = []
+
+    by_url: dict[str, dict[str, Any]] = {}
+    ordered: list[dict[str, Any]] = []
+    for entry in existing:
+        if not isinstance(entry, dict) or not isinstance(entry.get("image_url"), str):
+            continue
+        url = entry["image_url"]
+        if url in by_url:
+            continue
+        by_url[url] = entry
+        ordered.append(entry)
+
+    for figure in figures:
+        url = figure["image_url"]
+        entry = {
+            "image_url": url,
+            "source_url": figure.get("source_url") or "",
+            "title": figure.get("title") or "",
+            "description": figure.get("description") or "",
+            "saved_path": figure["saved_path"],
+            "width": figure.get("width"),
+            "height": figure.get("height"),
+            "bytes": figure.get("bytes"),
+            "query": query,
+        }
+        if url in by_url:
+            by_url[url].update(entry)
+        else:
+            by_url[url] = entry
+            ordered.append(entry)
+
+    payload = json.dumps(
+        {"version": 1, "images": ordered}, ensure_ascii=False, indent=2
+    ).encode("utf-8")
+    return _save_workspace_file(workspace, CANDIDATES_MANIFEST_NAME, payload)
 
 
 async def research_image(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-    """Find and download candidate figures for a research report."""
+    """Find and archive candidate figures for a research report."""
     query = str(args.get("query") or "").strip()
     if not query:
         return {"error": "query is required"}
     try:
-        max_images = max(1, min(5, int(args.get("max_images") or 3)))
+        max_images = max(
+            1, min(MAX_ALLOWED_IMAGES, int(args.get("max_images") or DEFAULT_MAX_IMAGES))
+        )
     except (TypeError, ValueError):
-        max_images = 3
+        max_images = DEFAULT_MAX_IMAGES
 
     try:
         client = AsyncTavilyClient(api_key=args.get("_tavily_api_key") or "")
-        response = await client.search(query=query, max_results=3, include_images=True)
-        candidates = _tavily_images(response.get("images") if isinstance(response, dict) else None)
+        response = await client.search(
+            query=query,
+            max_results=3,
+            include_images=True,
+            include_image_descriptions=True,
+        )
     except Exception:
         logger.warning("Tavily image search failed", exc_info=True)
-        candidates = []
+        response = None
 
+    candidates = _tavily_image_candidates(response)
     workspace = await asyncio.to_thread(_outputs_dir, ctx.thread_id, ctx.principal.user_id)
     figures: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for image_url, description in candidates:
+    seen_final_urls: set[str] = set()
+    for start in range(0, len(candidates), MAX_CONCURRENT_DOWNLOADS):
         if len(figures) >= max_images:
             break
-        safe = await asyncio.to_thread(_safe_url, image_url)
-        if not safe or safe in seen:
-            continue
-        seen.add(safe)
-        downloaded = await _fetch_bytes(safe, max_bytes=MAX_IMAGE_BYTES, timeout=DEFAULT_TIMEOUT)
-        if downloaded is None:
-            continue
-        raw, final_url, content_type = downloaded
-        if content_type and not content_type.startswith("image/"):
-            continue
-        normalized = _normalize_image(raw)
-        if normalized is None:
-            continue
-        data, ext, width, height = normalized
-        digest = hashlib.sha256(final_url.encode()).hexdigest()[:12]
-        filename = f"research_fig_{digest}.{ext}"
-        virtual_path = _save_workspace_file(workspace, filename, data)
-        figures.append(
-            {
-                "description": description[:300],
-                "image_url": final_url,
-                "saved_path": virtual_path,
-                "width": width,
-                "height": height,
-                "bytes": len(data),
-            }
+        batch = candidates[start : start + MAX_CONCURRENT_DOWNLOADS]
+        outcomes = await asyncio.gather(
+            *(_download_image_candidate(candidate) for candidate in batch)
         )
+        for outcome in outcomes:
+            if outcome is None or len(figures) >= max_images:
+                continue
+            candidate, final_url, data, ext, width, height = outcome
+            if final_url in seen_final_urls:
+                continue
+            seen_final_urls.add(final_url)
+            digest = hashlib.sha256(final_url.encode()).hexdigest()[:12]
+            filename = f"research_fig_{digest}.{ext}"
+            virtual_path = await asyncio.to_thread(_save_workspace_file, workspace, filename, data)
+            figures.append(
+                {
+                    "description": candidate.description[:300],
+                    "title": candidate.title[:300],
+                    "source_url": candidate.source_url,
+                    "image_url": final_url,
+                    "saved_path": virtual_path,
+                    "width": width,
+                    "height": height,
+                    "bytes": len(data),
+                }
+            )
 
     if not figures:
-        return {"error": "No downloadable public images found", "query": query}
+        return {
+            "error": "No downloadable public images found",
+            "query": query,
+            "candidates": len(candidates),
+        }
 
+    manifest_path = await asyncio.to_thread(
+        _merge_candidates_manifest, workspace, query, figures
+    )
     return {
         "query": query,
         "figures": figures,
+        "total_candidates": len(candidates),
+        "max_images": max_images,
+        "manifest_path": manifest_path,
+        "markdown_attachments": _render_attachment_table(workspace),
         "next_steps": (
-            "Call view_image on each saved_path to visually verify and describe the figure. "
-            "Only cite/embed figures you inspected; embed with ![caption](image_url) and "
-            "attribute the source URL in the report. Before finishing, call present_files "
-            "with these saved_path values (plus any report file you wrote) so the user can "
-            "see and download them in the Artifacts panel."
+            "Every downloaded candidate is archived under /mnt/user-data/outputs and listed in "
+            "the manifest, so unused figures remain available for later inspection. Call "
+            "view_image only on saved_path values you intend to cite, verify and describe what "
+            "the figure actually shows, embed verified figures with ![caption](image_url) and "
+            "attribute the source URL in the report. Append a final '## Image attachments' "
+            "section to the saved report with the markdown_attachments table (refreshed from "
+            "the manifest before writing) so every archived figure renders in the report. "
+            "Before finishing, call present_files with the saved_path values you plan to cite "
+            "(plus any report file you wrote) so the user can see and download them in the "
+            "Artifacts panel."
         ),
     }
+
+
+def _render_attachment_table(workspace: Path) -> str:
+    """Render a ready-to-paste Markdown table of all archived image attachments."""
+    path = workspace / CANDIDATES_MANIFEST_NAME
+    if not path.is_file():
+        return ""
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    images = parsed.get("images") if isinstance(parsed, dict) else None
+    if not isinstance(images, list):
+        return ""
+    rows = ["| Preview | File | Source |", "| --- | --- | --- |"]
+    for entry in images:
+        if not isinstance(entry, dict):
+            continue
+        saved = entry.get("saved_path")
+        if not isinstance(saved, str) or not saved.startswith(f"{VIRTUAL_OUTPUTS}/"):
+            continue
+        filename = saved.rsplit("/", 1)[-1]
+        caption = str(entry.get("description") or entry.get("title") or filename)
+        caption = caption.replace("|", "\\|").replace("[", "(").replace("]", ")").replace("\n", " ")[:120]
+        source = str(entry.get("source_url") or "").replace("|", "\\|")
+        rows.append(f"| ![{caption}]({saved}) | `{filename}` | {source} |")
+    return "\n".join(rows) if len(rows) > 2 else ""
 
 
 def _extract_pdf_text(raw: bytes, max_chars: int) -> tuple[str, int, str]:
@@ -305,17 +503,29 @@ def build_plugin(*, tavily_api_key: str = "") -> PluginContribution:
             ModelTool(
                 "research_image",
                 (
-                    "Search for and download public images (charts, diagrams, product photos, "
-                    "architecture figures) relevant to a research finding. Returns saved sandbox "
-                    "paths and source URLs. Always call view_image on saved_path to visually "
-                    "verify and describe a figure before embedding it as ![caption](image_url) "
-                    "with source attribution."
+                    "Search for and archive public images (charts, diagrams, product photos, "
+                    "architecture figures) relevant to a research finding. Reads Tavily's "
+                    "top-level images and every search result's article images, downloading all "
+                    "safe candidates up to the requested count (default 20, max 50) and recording "
+                    "a manifest of saved files and source pages. Returns saved sandbox paths, "
+                    "source URLs and descriptions. Call view_image only on saved_path values you "
+                    "intend to cite to visually verify and describe a figure before embedding it "
+                    "as ![caption](image_url) with source attribution; unused archived candidates "
+                    "remain available to inspect later."
                 ),
                 {
                     "type": "object",
                     "properties": {
                         "query": {"type": "string", "minLength": 1, "maxLength": 300},
-                        "max_images": {"type": "integer", "minimum": 1, "maximum": 5},
+                        "max_images": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": MAX_ALLOWED_IMAGES,
+                            "description": (
+                                "Maximum candidate images to download and archive for this "
+                                "query. Defaults to 20, max 50. Includes each result's article images."
+                            ),
+                        },
                     },
                     "required": ["query"],
                     "additionalProperties": False,
